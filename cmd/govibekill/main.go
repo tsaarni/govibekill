@@ -5,17 +5,19 @@
 //
 //	govibekill [flags] [dir...]
 //
-// Each dir, by default ".", is walked recursively. Limits are set in a YAML
-// file, see default.yaml. With -diff, findings that do not fail are printed
-// as hints. The exit code is 1 if a check is over its limit, 2 on errors.
+// Each dir, by default ".", is walked recursively. Checks are set in a YAML
+// file; -defaults prints the defaults. The exit code is 1 if a check fails,
+// 2 on errors.
 package main
 
 import (
+	"bytes"
 	"cmp"
 	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -34,16 +36,21 @@ import (
 var defaultConfig []byte
 
 type config struct {
-	Checks   map[string]string `yaml:"checks"`
-	Comments comments.Config   `yaml:"comments"`
+	Checks   map[string]string `yaml:"checks"`   // error, hint, off or a rate
+	Settings comments.Config   `yaml:"settings"` // by check name
 }
 
 func main() {
-	configPath := flag.String("config", "", "YAML file with limits (default .govibekill.yaml if it exists)")
+	configPath := flag.String("config", "", "YAML file with checks and settings (default .govibekill.yaml if it exists)")
+	defaults := flag.Bool("defaults", false, "print the default configuration and exit")
 	disable := flag.String("disable", "", "comma-separated checks to skip")
 	verbose := flag.Bool("v", false, "also list hints without -diff")
 	diff := flag.String("diff", "", "check only lines changed since the merge base of this git revision and HEAD, such as main")
 	flag.Parse()
+	if *defaults {
+		os.Stdout.Write(defaultConfig)
+		return
+	}
 
 	cfg, err := load(*configPath)
 	if err != nil {
@@ -54,7 +61,7 @@ func main() {
 			cfg.Checks[name] = "off"
 		}
 	}
-	checks, err := enabled(slices.Concat(comments.Checks(cfg.Comments), patterns.Checks(), reuse.Checks()), cfg.Checks)
+	checks, err := enabled(slices.Concat(comments.Checks(cfg.Settings), patterns.Checks(), reuse.Checks()), cfg.Checks)
 	if err != nil {
 		fail(err)
 	}
@@ -62,16 +69,14 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	what := "Functions outside tests"
 	if *diff != "" {
 		changed, err := govibekill.ChangedSince(*diff)
 		if err != nil {
 			fail(err)
 		}
 		r.Filter(changed.Has)
-		what = "Changed functions outside tests"
 	}
-	if !report(r, checks, cfg.Checks, *verbose || *diff != "", what) {
+	if !report(r, checks, cfg.Checks, *verbose, *diff != "") {
 		os.Exit(1)
 	}
 }
@@ -112,14 +117,16 @@ func load(path string) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true) // a misspelled setting is an error, not a default
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return cfg, nil
 }
 
-// enabled returns the checks whose limit is not off. An unknown check name or
-// limit is an error, so that a typo does not go unnoticed.
+// enabled returns the checks that are not off. An unknown check name or
+// value is an error, so that a typo does not go unnoticed.
 func enabled(checks []govibekill.Check, limits map[string]string) ([]govibekill.Check, error) {
 	known := map[string]bool{}
 	var out []govibekill.Check
@@ -133,26 +140,29 @@ func enabled(checks []govibekill.Check, limits map[string]string) ([]govibekill.
 		if !known[name] {
 			return nil, fmt.Errorf("unknown check %q", name)
 		}
-		if _, err := strconv.ParseFloat(limit, 64); err != nil && limit != "count" && limit != "off" {
-			return nil, fmt.Errorf("check %s: limit %q is not a number, count or off", name, limit)
+		if _, err := strconv.ParseFloat(limit, 64); err != nil && limit != "error" && limit != "hint" && limit != "off" {
+			return nil, fmt.Errorf("check %s: %q is not error, hint, off or a rate", name, limit)
 		}
 	}
 	return out, nil
 }
 
-// report prints the findings of checks over their limit, other findings as
-// hints if hints is set, and a summary. It reports whether all checks pass.
-func report(r *govibekill.Result, checks []govibekill.Check, limits map[string]string, hints bool, what string) bool {
+// report prints the findings of failing checks, other findings as hints
+// with verbose or diff, and a summary. It reports whether all checks pass.
+// With diff, rate limits only give hints.
+func report(r *govibekill.Result, checks []govibekill.Check, limits map[string]string, verbose, diff bool) bool {
 	counts := map[string]int{}
 	for _, f := range r.Findings {
 		counts[f.Check]++
 	}
 	over := map[string]bool{}
 	for _, c := range checks {
-		if limit, err := strconv.ParseFloat(limits[c.Name], 64); err == nil && counts[c.Name] > 0 && r.Rate(c.Name) > limit {
+		rate, err := strconv.ParseFloat(limits[c.Name], 64)
+		if counts[c.Name] > 0 && (limits[c.Name] == "error" || err == nil && !diff && r.Rate(c.Name) > rate) {
 			over[c.Name] = true
 		}
 	}
+	hints := verbose || diff
 	var errs, hinted []govibekill.Finding
 	for _, f := range r.Findings {
 		switch {
@@ -175,16 +185,37 @@ func report(r *govibekill.Result, checks []govibekill.Check, limits map[string]s
 		}
 	}
 
-	fmt.Printf("\n%s: %d\n", what, r.Funcs)
+	what := "functions"
+	if r.Funcs == 1 {
+		what = "function"
+	}
+	if diff {
+		what = "changed " + what
+	}
+	checked := fmt.Sprintf("Checked %d %s, not counting tests", r.Funcs, what)
+	if len(counts) == 0 {
+		fmt.Println(checked + ": no findings.")
+		return true
+	}
+	fmt.Printf("\n%s.\n", checked)
+	fmt.Printf("  %-22s %8s  %17s  %s\n", "check", "findings", "per 100 functions", "setting")
 	for _, c := range checks {
 		if counts[c.Name] == 0 {
 			continue
 		}
-		status := ""
-		if over[c.Name] {
-			status = "  over limit"
+		setting := limits[c.Name]
+		if _, err := strconv.ParseFloat(setting, 64); err == nil {
+			setting = "max " + setting
+			if diff {
+				setting += ", hint with -diff"
+			}
 		}
-		fmt.Printf("  %-22s %4d  %5.1f per 100  limit %s%s\n", c.Name, counts[c.Name], r.Rate(c.Name), limits[c.Name], status)
+		result := ""
+		if over[c.Name] {
+			result = "  FAILED"
+		}
+		line := fmt.Sprintf("  %-22s %8d  %17.1f  %-8s%s", c.Name, counts[c.Name], r.Rate(c.Name), setting, result)
+		fmt.Println(strings.TrimRight(line, " "))
 	}
 	return len(over) == 0
 }

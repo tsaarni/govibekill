@@ -20,14 +20,14 @@ func (c Config) density(p *govibekill.Pass) {
 			}
 			fileComments += comments
 			fileCode += code
-			if comments > c.FreeLines && ratio(comments, code) > c.FuncDensity {
+			if comments > c.Density.FreeLines && ratio(comments, code) > c.Density.Func {
 				p.Report(fn.Decl, "%s has %d comment lines for %d code lines (%.2f), max %.2f: comment only what the code cannot say",
-					fn.Decl.Name.Name, comments, code, ratio(comments, code), c.FuncDensity)
+					fn.Decl.Name.Name, comments, code, ratio(comments, code), c.Density.Func)
 			}
 		}
-		if fileCode >= c.MinFileCode && ratio(fileComments, fileCode) > c.FileDensity {
+		if fileCode >= c.Density.FileMinLines && ratio(fileComments, fileCode) > c.Density.File {
 			p.Report(f.File, "functions have %d comment lines for %d code lines (%.2f), max %.2f: comment only what the code cannot say",
-				fileComments, fileCode, ratio(fileComments, fileCode), c.FileDensity)
+				fileComments, fileCode, ratio(fileComments, fileCode), c.Density.File)
 		}
 	}
 }

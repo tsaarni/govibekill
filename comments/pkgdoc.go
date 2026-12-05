@@ -32,5 +32,3 @@ func pkgDoc(p *govibekill.Pass) {
 		}
 	}
 }
-
-// Methods that implement well-known interfaces. Their doc comment is optional,

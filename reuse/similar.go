@@ -60,19 +60,21 @@ func (ix *index) bestPart(x *fn, skip int) (ast.Node, map[string]bool, match) {
 func (ix *index) best(uses map[string]bool, calls map[string][]*ast.CallExpr, skip int) match {
 	shared := map[int]float64{}
 	common := map[int]int{}
+	specific := map[int]bool{} // shares an informative use outside generic packages
 	for k := range uses {
 		for _, j := range ix.byUse[k] {
 			if j != skip && calls[ix.fns[j].key] == nil {
 				shared[j] += ix.weight[k]
 				if ix.informative(k) {
 					common[j]++
+					specific[j] = specific[j] || !isGeneric(k)
 				}
 			}
 		}
 	}
 	m := match{-1, 0}
 	for _, j := range slices.Sorted(maps.Keys(shared)) {
-		if common[j] < minShared {
+		if common[j] < minShared || !specific[j] {
 			continue
 		}
 		if s := shared[j] / math.Sqrt(ix.total(ix.fns[j].uses)*ix.total(uses)); s > m.score {
@@ -101,7 +103,11 @@ func (ix *index) shared(a, b map[string]bool, n int) string {
 	slices.SortFunc(keys, func(x, y string) int {
 		return cmp.Or(cmp.Compare(ix.weight[y], ix.weight[x]), cmp.Compare(x, y))
 	})
-	return strings.Join(keys[:min(n, len(keys))], ", ")
+	names := make([]string, min(n, len(keys)))
+	for i := range names {
+		names[i] = short(keys[i])
+	}
+	return strings.Join(names, ", ")
 }
 
 // shortPath returns the directory and name of a file, such as api/api.go.

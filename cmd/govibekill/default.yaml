@@ -1,32 +1,34 @@
-# govibekill configuration. A file given with -config, or .govibekill.yaml in
-# the current directory, overrides these defaults entry by entry.
+# govibekill configuration. Put changes in .govibekill.yaml, or a file given
+# with -config; it overrides these defaults entry by entry.
+#
+# Each check is one of:
+#   error   any finding fails
+#   hint    findings are shown with -diff or -v, never fail
+#   off     does not run
+#   2.5     fails above 2.5 findings per 100 functions outside tests; with
+#           -diff a hint, since a rate over a few functions means little
 
-# Limit per check, as findings per 100 functions outside tests:
-#   0      any finding fails
-#   2.5    fails above 2.5 per 100 functions
-#   count  never fails; with -diff its findings are shown as hints
-#   off    does not run
 checks:
-  # Comment checks.
-  pkgdoc: 0
-  doc: 0
-  words: 0
-  density: 0
-  restate: 0
-  separator: 0
+  # Comments.
+  package-doc: error
+  doc: error
+  comment-length: error
+  comment-density: error
+  restate: error
+  separator: error
 
-  # Code patterns. Each finding is worth a look on its own, so they are hints.
-  getter: count
-  util-package: count
-  log-and-return: count
-  failed-to: count
-  blank-err: count
-  nolint: count
-  skip-test: count
-  recover: count
+  # Code patterns worth a look each time.
+  getter: hint
+  util-package: hint
+  log-and-return: hint
+  failed-to: hint
+  blank-err: hint
+  nolint: hint
+  skip-test: hint
+  recover: hint
 
-  # Code patterns that are common in good code too. Only their rate over a
-  # code base means something, so they are off; set a limit to audit it.
+  # Code patterns common in good code too. Only their rate means something;
+  # set one to audit a code base.
   pass-through: off
   single-use-func: off
   single-use-const: off
@@ -36,20 +38,23 @@ checks:
   many-params: off
   literal-constructor: off
 
-  # Reuse. These compare functions across the whole run.
-  similar-func: count
-  wrapper-bypass: count
+  # Repeated code, compared across the whole run.
+  similar-func: hint
+  wrapper-bypass: hint
 
-# Settings of the comment checks.
-comments:
-  complexity: 20      # functions at or above this cyclomatic complexity need a doc comment
-  func-lines: 80      # functions with at least this many lines need a doc comment
-  doc-words: 30       # max words in a doc comment
-  long-doc-words: 60  # max words in the doc comment of a complex function
-  pkg-doc-words: 80   # max words in a package comment
-  body-words: 25      # max words in a comment inside a function
-  file-density: 0.10  # max ratio of comment lines to code lines inside the functions of a file
-  func-density: 0.25  # max ratio of comment lines to code lines inside a function
-  min-file-code: 40   # files with fewer code lines in functions skip the file density check
-  free-lines: 2       # comment lines a function may have regardless of its density
-  doc-lines: 8        # exported functions shorter than this many lines need no doc comment
+# Tuning, by check name.
+settings:
+  doc:                    # a function needs a doc comment if it has at least
+    complexity: 20        #   this cyclomatic complexity,
+    lines: 80             #   this many lines,
+    exported-lines: 8     #   or this many lines and is exported
+  comment-length:         # max words
+    doc: 30
+    complex-doc: 60       # doc comment of a function that needs one (see doc)
+    package-doc: 80
+    body: 25              # comment inside a function
+  comment-density:        # max comment lines per code line inside functions
+    func: 0.25
+    file: 0.10
+    free-lines: 2         # a function may have this many regardless
+    file-min-lines: 40    # smaller files skip the file ratio

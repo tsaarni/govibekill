@@ -5,10 +5,13 @@
 package reuse
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"maps"
 	"math"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -42,6 +45,7 @@ func Checks() []govibekill.Check {
 // A fn is a function outside tests.
 type fn struct {
 	decl  *ast.FuncDecl
+	pkg   string                     // import path of the package
 	key   string                     // the name callers use, as in calls
 	calls map[string][]*ast.CallExpr // call sites by callee key
 	uses  map[string]bool            // callees from outside the run
@@ -68,19 +72,20 @@ type index struct {
 }
 
 func newIndex(p *govibekill.Pass) *index {
-	local := localNames(p)
+	pkgs := packages{}
+	local := localNames(p, pkgs)
 	ix := &index{df: map[string]int{}, weight: map[string]float64{}, byUse: map[string][]int{}}
 	for _, f := range p.Files {
 		if f.Test {
 			continue
 		}
 		imports := importNames(f.File)
-		dir := filepath.Base(filepath.Dir(f.Path))
+		dir := pkgs.of(f.Path)
 		for _, d := range f.Funcs {
 			if d.Decl.Body == nil {
 				continue
 			}
-			x := &fn{decl: d.Decl, key: funcKey(dir, d.Decl), calls: map[string][]*ast.CallExpr{}, uses: map[string]bool{}}
+			x := &fn{decl: d.Decl, pkg: dir, key: funcKey(dir, d.Decl), calls: map[string][]*ast.CallExpr{}, uses: map[string]bool{}}
 			ast.Inspect(d.Decl.Body, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
 					if k := calleeKey(call, dir, imports); k != "" {
@@ -184,10 +189,10 @@ func (ix *index) informative(use string) bool {
 
 // localNames returns the keys of the functions, methods and struct fields
 // declared in the run. Calling the same helper is reuse, not repetition.
-func localNames(p *govibekill.Pass) map[string]bool {
+func localNames(p *govibekill.Pass, pkgs packages) map[string]bool {
 	local := map[string]bool{}
 	for _, f := range p.Files {
-		dir := filepath.Base(filepath.Dir(f.Path))
+		dir := pkgs.of(f.Path)
 		for _, d := range f.Funcs {
 			local[funcKey(dir, d.Decl)] = true
 		}
@@ -212,20 +217,20 @@ func funcKey(dir string, d *ast.FuncDecl) string {
 	return dir + "." + d.Name.Name
 }
 
-// calleeKey names the callee without type information: "dir.F" for a local
-// or imported function and ".M" for a method. It returns "" for builtins,
-// function variables and others.
-func calleeKey(call *ast.CallExpr, dir string, imports map[string]string) string {
+// calleeKey names the callee without type information: "pkg.F" for a
+// function in the package with import path pkg, ".M" for a method, and ""
+// for builtins, function variables and others.
+func calleeKey(call *ast.CallExpr, pkg string, imports map[string]string) string {
 	switch f := call.Fun.(type) {
 	case *ast.Ident:
 		if builtins[f.Name] || f.Obj != nil && f.Obj.Kind == ast.Var {
 			return ""
 		}
-		return dir + "." + f.Name
+		return pkg + "." + f.Name
 	case *ast.SelectorExpr:
 		if x, ok := f.X.(*ast.Ident); ok && x.Obj == nil {
 			if path, ok := imports[x.Name]; ok {
-				return filepath.Base(path) + "." + f.Sel.Name
+				return path + "." + f.Sel.Name
 			}
 		}
 		return "." + f.Sel.Name
@@ -241,6 +246,73 @@ var builtins = map[string]bool{
 	"int8": true, "int16": true, "int32": true, "int64": true, "rune": true, "string": true,
 	"uint": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true, "uintptr": true,
 	"any": true,
+}
+
+// packages caches the import path of each directory, found from the module
+// path in the nearest go.mod.
+type packages map[string]string
+
+// of returns the import path of the package of file. Outside a module it
+// returns the directory, which no import matches.
+func (ps packages) of(file string) string {
+	dir, _ := filepath.Abs(filepath.Dir(file))
+	return cmp.Or(ps.module(dir), filepath.ToSlash(dir))
+}
+
+// module returns the import path of dir, or "" if no go.mod is above it.
+func (ps packages) module(dir string) string {
+	if p, ok := ps[dir]; ok {
+		return p
+	}
+	p := modulePath(filepath.Join(dir, "go.mod"))
+	if parent := filepath.Dir(dir); p == "" && parent != dir {
+		if pp := ps.module(parent); pp != "" {
+			p = pp + "/" + filepath.Base(dir)
+		}
+	}
+	ps[dir] = p
+	return p
+}
+
+// modulePath returns the module path declared in the go.mod at name, or ""
+// if there is none.
+func modulePath(name string) string {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module"); ok {
+			rest, _, _ = strings.Cut(rest, "//")
+			if path, err := strconv.Unquote(strings.TrimSpace(rest)); err == nil {
+				return path
+			}
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}
+
+// short returns key with the package path cut to its last element, such as
+// netip.AddrFrom for net/netip.AddrFrom, for messages.
+func short(key string) string {
+	i := strings.LastIndex(key, ".")
+	if i <= 0 {
+		return key
+	}
+	return path.Base(key[:i]) + key[i:]
+}
+
+// generic packages are language plumbing. Calls to them alone do not make
+// two functions alike.
+var generic = map[string]bool{
+	"cmp": true, "errors": true, "fmt": true, "maps": true, "slices": true, "sort": true,
+}
+
+// isGeneric reports whether key is a function of a generic package.
+func isGeneric(key string) bool {
+	i := strings.LastIndex(key, ".")
+	return i > 0 && generic[key[:i]]
 }
 
 // importNames maps the names a file uses for its imports to their paths.

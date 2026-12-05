@@ -32,13 +32,16 @@ func ChangedSince(base string) (*Changed, error) {
 	if err != nil {
 		return nil, err
 	}
-	diff, err := git("diff", "-U0", "--no-color", "--no-ext-diff", strings.TrimSpace(string(mergeBase)))
+	// Fixed prefixes and unquoted paths, whatever the user's git config says.
+	diff, err := git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
+		"--src-prefix=a/", "--dst-prefix=b/", strings.TrimSpace(string(mergeBase)))
 	if err != nil {
 		return nil, err
 	}
 	c := &Changed{lines: map[string]map[int]bool{}, paths: map[string]string{}}
 	var lines map[int]bool
 	sc := bufio.NewScanner(bytes.NewReader(diff))
+	sc.Buffer(nil, len(diff)+1)
 	for sc.Scan() {
 		line := sc.Text()
 		switch {
@@ -63,6 +66,9 @@ func ChangedSince(base string) (*Changed, error) {
 				lines[i] = true
 			}
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("git diff: %w", err)
 	}
 	untracked, err := git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", root)
 	if err != nil {

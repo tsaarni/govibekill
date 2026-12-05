@@ -24,7 +24,7 @@ func logAndReturn(p *govibekill.Pass) {
 				case *ast.ExprStmt:
 					if call, ok := s.X.(*ast.CallExpr); ok {
 						if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-							if x, ok := sel.X.(*ast.Ident); ok && strings.Contains(strings.ToLower(x.Name), "log") {
+							if x, ok := sel.X.(*ast.Ident); ok && isLogger(x.Name) {
 								logged = true
 							}
 						}
@@ -39,6 +39,16 @@ func logAndReturn(p *govibekill.Pass) {
 			return true
 		})
 	}
+}
+
+// isLogger reports whether name looks like a logging package or logger, such
+// as log, slog, logger or reqLog, but not catalog.
+func isLogger(name string) bool {
+	switch strings.ToLower(name) {
+	case "log", "slog", "klog", "glog", "logr", "logrus", "zap", "zerolog", "logger":
+		return true
+	}
+	return strings.HasSuffix(name, "Log") || strings.HasSuffix(name, "Logger")
 }
 
 // failedTo reports error messages that start with "failed to", which repeats

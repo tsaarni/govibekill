@@ -7,14 +7,13 @@ import (
 	"github.com/tsaarni/govibekill"
 )
 
-// nolint reports comments that silence a linter. The raw comment text is
-// used, since CommentGroup.Text drops //nolint:x as a directive.
+// nolint reports directives that silence a linter. CommentGroup.Text drops
+// directives, so the raw text is used. Prose has a space after //.
 func nolint(p *govibekill.Pass) {
 	for _, f := range p.Files {
 		for _, cg := range f.Comments {
 			for _, c := range cg.List {
-				text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
-				if strings.HasPrefix(text, "nolint") || strings.HasPrefix(text, "lint:ignore") {
+				if strings.HasPrefix(c.Text, "//nolint") || strings.HasPrefix(c.Text, "//lint:ignore") {
 					p.Report(c, "linter is silenced: %s", c.Text)
 				}
 			}

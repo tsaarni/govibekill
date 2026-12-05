@@ -1,6 +1,7 @@
 package reuse
 
 import (
+	"go/ast"
 	"strings"
 
 	"github.com/tsaarni/govibekill"
@@ -13,34 +14,38 @@ const (
 )
 
 // wrapperBypass reports direct calls to a function that the repository
-// mostly calls through a short wrapper. Methods are left out, since their
-// callee names are ambiguous.
+// mostly calls through a short wrapper the caller can use. Methods are left
+// out, since their callee names are ambiguous.
 func wrapperBypass(p *govibekill.Pass, ix *index) {
-	uses := map[string]int{}
+	callCounts := map[string]int{}
 	for _, x := range ix.fns {
 		for k, sites := range x.calls {
-			uses[k] += len(sites)
+			callCounts[k] += len(sites)
 		}
 	}
 	for _, w := range ix.fns {
-		if w.decl.Recv != nil || len(w.decl.Body.List) > maxWrapperStmts || uses[w.key] < minWrapperUses {
+		if w.decl.Recv != nil || len(w.decl.Body.List) > maxWrapperStmts || callCounts[w.key] < minWrapperUses {
 			continue
 		}
 		for c := range w.calls {
 			if strings.HasPrefix(c, ".") || c == w.key {
 				continue
 			}
-			direct := uses[c] - len(w.calls[c])
-			if direct == 0 || uses[w.key] < minWrapperRatio*direct {
+			direct := callCounts[c] - len(w.calls[c])
+			if direct == 0 || callCounts[w.key] < minWrapperRatio*direct {
 				continue
 			}
 			for _, x := range ix.fns {
-				if x == w {
+				if x == w || x.pkg != w.pkg && !ast.IsExported(w.decl.Name.Name) {
 					continue
+				}
+				name := w.decl.Name.Name
+				if x.pkg != w.pkg {
+					name = short(w.key)
 				}
 				for _, call := range x.calls[c] {
 					p.Report(call, "direct call to %s, which the repository calls through %s (%d against %d direct): use %s unless this case differs",
-						c, w.decl.Name.Name, uses[w.key], direct, w.decl.Name.Name)
+						short(c), name, callCounts[w.key], direct, name)
 				}
 			}
 		}

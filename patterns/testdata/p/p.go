@@ -70,5 +70,6 @@ func load() error {
 func lint() {
 	defer func() { recover() }() // recover
 	x := 1                       //nolint:ineffassign
+	// nolint in prose is not a directive.
 	_ = x
 }
