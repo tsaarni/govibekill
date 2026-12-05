@@ -1,0 +1,55 @@
+# govibekill configuration. A file given with -config, or .govibekill.yaml in
+# the current directory, overrides these defaults entry by entry.
+
+# Limit per check, as findings per 100 functions outside tests:
+#   0      any finding fails
+#   2.5    fails above 2.5 per 100 functions
+#   count  never fails; with -diff its findings are shown as hints
+#   off    does not run
+checks:
+  # Comment checks.
+  pkgdoc: 0
+  doc: 0
+  words: 0
+  density: 0
+  restate: 0
+  separator: 0
+
+  # Code patterns. Each finding is worth a look on its own, so they are hints.
+  getter: count
+  util-package: count
+  log-and-return: count
+  failed-to: count
+  blank-err: count
+  nolint: count
+  skip-test: count
+  recover: count
+
+  # Code patterns that are common in good code too. Only their rate over a
+  # code base means something, so they are off; set a limit to audit it.
+  pass-through: off
+  single-use-func: off
+  single-use-const: off
+  one-impl-interface: off
+  empty-struct-methods: off
+  bool-param: off
+  many-params: off
+  literal-constructor: off
+
+  # Reuse. These compare functions across the whole run.
+  similar-func: count
+  wrapper-bypass: count
+
+# Settings of the comment checks.
+comments:
+  complexity: 20      # functions at or above this cyclomatic complexity need a doc comment
+  func-lines: 80      # functions with at least this many lines need a doc comment
+  doc-words: 30       # max words in a doc comment
+  long-doc-words: 60  # max words in the doc comment of a complex function
+  pkg-doc-words: 80   # max words in a package comment
+  body-words: 25      # max words in a comment inside a function
+  file-density: 0.10  # max ratio of comment lines to code lines inside the functions of a file
+  func-density: 0.25  # max ratio of comment lines to code lines inside a function
+  min-file-code: 40   # files with fewer code lines in functions skip the file density check
+  free-lines: 2       # comment lines a function may have regardless of its density
+  doc-lines: 8        # exported functions shorter than this many lines need no doc comment
