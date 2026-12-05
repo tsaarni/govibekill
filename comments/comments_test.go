@@ -9,7 +9,7 @@ import (
 
 func run(t *testing.T, dir string, cfg Config) []string {
 	t.Helper()
-	r, err := govibekill.Run([]string{dir}, Checks(cfg))
+	r, err := govibekill.Run([]string{dir}, Checks(cfg), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

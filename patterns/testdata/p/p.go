@@ -73,3 +73,15 @@ func lint() {
 	// nolint in prose is not a directive.
 	_ = x
 }
+
+// longHelper is used once but long enough to name a step.
+func longHelper() int {
+	a := 1
+	b := 2
+	return a + b
+}
+
+func useLong() int { return longHelper() }
+
+// NewT is API: exported constructors are not reported.
+func NewT(name string) *T { return &T{name: name} }

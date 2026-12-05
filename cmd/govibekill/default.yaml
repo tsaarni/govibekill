@@ -3,10 +3,9 @@
 #
 # Each check is one of:
 #   error   any finding fails
-#   hint    findings are shown with -diff or -v, never fail
+#   hint    findings are shown with -diff or -v, never fail; with -diff each
+#           hint is shown once, until -all
 #   off     does not run
-#   2.5     fails above 2.5 findings per 100 functions outside tests; with
-#           -diff a hint, since a rate over a few functions means little
 
 checks:
   # Comments.
@@ -17,9 +16,17 @@ checks:
   restate: error
   separator: error
 
-  # Code patterns worth a look each time.
+  # Code patterns that agents overuse. Declarations are reported only when
+  # added or when their signature changed.
   getter: hint
+  pass-through: hint
+  single-use-func: hint
+  one-impl-interface: hint
+  empty-struct-methods: hint
+  literal-constructor: hint
   util-package: hint
+
+  # Errors, silenced linters and skipped tests.
   log-and-return: hint
   failed-to: hint
   blank-err: hint
@@ -27,20 +34,12 @@ checks:
   skip-test: hint
   recover: hint
 
-  # Code patterns common in good code too. Only their rate means something;
-  # set one to audit a code base.
-  pass-through: off
-  single-use-func: off
-  single-use-const: off
-  one-impl-interface: off
-  empty-struct-methods: off
-  bool-param: off
-  many-params: off
-  literal-constructor: off
-
   # Repeated code, compared across the whole run.
   similar-func: hint
   wrapper-bypass: hint
+
+  # Exported API, compared with the code before the change. Only with -diff.
+  api-new: hint
 
 # Tuning, by check name.
 settings:

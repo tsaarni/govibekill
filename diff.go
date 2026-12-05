@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,7 +14,10 @@ import (
 // Changed holds the lines that differ from a git revision.
 type Changed struct {
 	lines map[string]map[int]bool // by absolute path, nil for a new file
+	dirs  map[string]bool         // with new, changed or deleted files, by absolute path
 	paths map[string]string       // file as given to Has, resolved
+	root  string                  // of the repository
+	base  string                  // merge base commit
 }
 
 // ChangedSince returns the lines of the working tree that differ from the
@@ -32,25 +36,32 @@ func ChangedSince(base string) (*Changed, error) {
 	if err != nil {
 		return nil, err
 	}
+	c := &Changed{lines: map[string]map[int]bool{}, dirs: map[string]bool{}, paths: map[string]string{}, root: root, base: strings.TrimSpace(string(mergeBase))}
 	// Fixed prefixes and unquoted paths, whatever the user's git config says.
 	diff, err := git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
-		"--src-prefix=a/", "--dst-prefix=b/", strings.TrimSpace(string(mergeBase)))
+		"--src-prefix=a/", "--dst-prefix=b/", c.base)
 	if err != nil {
 		return nil, err
 	}
-	c := &Changed{lines: map[string]map[int]bool{}, paths: map[string]string{}}
 	var lines map[int]bool
+	header := false // between diff --git and the first hunk, where --- and +++ name files
 	sc := bufio.NewScanner(bytes.NewReader(diff))
 	sc.Buffer(nil, len(diff)+1)
 	for sc.Scan() {
 		line := sc.Text()
 		switch {
-		case strings.HasPrefix(line, "+++ "):
+		case strings.HasPrefix(line, "diff --git "):
+			header = true
+		case header && strings.HasPrefix(line, "--- a/"):
+			c.dirs[filepath.Dir(filepath.Join(root, line[len("--- a/"):]))] = true
+		case header && strings.HasPrefix(line, "+++ "):
 			lines = map[int]bool{}
 			if name, ok := strings.CutPrefix(line, "+++ b/"); ok {
 				c.lines[filepath.Join(root, name)] = lines
+				c.dirs[filepath.Dir(filepath.Join(root, name))] = true
 			}
 		case strings.HasPrefix(line, "@@ "):
+			header = false
 			// @@ -a,b +start,count @@; a missing count means 1.
 			fields := strings.Fields(line)
 			start, count, _ := strings.Cut(strings.TrimPrefix(fields[2], "+"), ",")
@@ -77,6 +88,7 @@ func ChangedSince(base string) (*Changed, error) {
 	for _, name := range strings.Split(string(untracked), "\x00") {
 		if name != "" {
 			c.lines[filepath.Join(root, name)] = nil
+			c.dirs[filepath.Dir(filepath.Join(root, name))] = true
 		}
 	}
 	return c, nil
@@ -85,16 +97,50 @@ func ChangedSince(base string) (*Changed, error) {
 // Has reports whether line of file is changed. A relative file is taken from
 // the current directory.
 func (c *Changed) Has(file string, line int) bool {
-	abs, ok := c.paths[file]
+	lines, ok := c.lines[c.abs(file)]
+	return ok && (lines == nil || lines[line])
+}
+
+// abs returns path as an absolute path without symlinks, as git gives them.
+func (c *Changed) abs(path string) string {
+	abs, ok := c.paths[path]
 	if !ok {
-		abs, _ = filepath.Abs(file)
+		abs, _ = filepath.Abs(path)
 		if real, err := filepath.EvalSymlinks(abs); err == nil {
 			abs = real
 		}
-		c.paths[file] = abs
+		c.paths[path] = abs
 	}
-	lines, ok := c.lines[abs]
-	return ok && (lines == nil || lines[line])
+	return abs
+}
+
+// baseFiles returns the source of the Go files in dir at the merge base, by
+// file name, if dir has changes. Otherwise it reports false.
+func (c *Changed) baseFiles(dir string) (map[string][]byte, bool, error) {
+	abs := c.abs(dir)
+	if !c.dirs[abs] {
+		return nil, false, nil
+	}
+	args := []string{"-C", c.root, "ls-tree", "-z", "--name-only", c.base}
+	if rel, err := filepath.Rel(c.root, abs); err == nil && rel != "." {
+		args = append(args, "--", filepath.ToSlash(rel)+"/")
+	}
+	out, err := git(args...)
+	if err != nil {
+		return nil, false, err
+	}
+	srcs := map[string][]byte{}
+	for _, name := range strings.Split(string(out), "\x00") {
+		if !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		src, err := git("-C", c.root, "show", c.base+":"+name)
+		if err != nil {
+			return nil, false, err
+		}
+		srcs[path.Base(name)] = src
+	}
+	return srcs, true, nil
 }
 
 func git(args ...string) ([]byte, error) {

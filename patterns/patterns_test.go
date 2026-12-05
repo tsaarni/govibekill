@@ -9,7 +9,7 @@ import (
 )
 
 func TestPatterns(t *testing.T) {
-	r, err := govibekill.Run([]string{"testdata"}, Checks())
+	r, err := govibekill.Run([]string{"testdata"}, Checks(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,15 +18,12 @@ func TestPatterns(t *testing.T) {
 		got = append(got, strings.TrimPrefix(f.String(), "testdata/"))
 	}
 	want := []string{
-		`p/p.go:11:1: getter GetName only returns a field: name it Name (getter)`,
-		`p/p.go:15:1: Open only passes its parameters on to another function (pass-through)`,
-		`p/p.go:23:6: helper is called from one place only (single-use-func)`,
-		`p/p.go:25:7: constant limit is used in one place only (single-use-const)`,
+		`p/p.go:11:13: getter GetName only returns a field: name it Name (getter)`,
+		`p/p.go:15:6: Open only passes its parameters on to another function (pass-through)`,
+		`p/p.go:23:6: helper is short and called from one place only: inline it (single-use-func)`,
 		`p/p.go:31:6: interface Store has one implementation in the package, store (one-impl-interface)`,
 		`p/p.go:33:6: store is an empty struct with methods: plain functions may do (empty-struct-methods)`,
-		`p/p.go:45:1: Set takes a bool parameter (bool-param)`,
-		`p/p.go:46:1: Many has 5 parameters (many-params)`,
-		`p/p.go:48:1: newT only returns a struct literal (literal-constructor)`,
+		`p/p.go:48:6: newT only returns a struct literal (literal-constructor)`,
 		`p/p.go:58:2: error is both logged and returned (log-and-return)`,
 		`p/p.go:66:2: error is discarded with _ = err (blank-err)`,
 		`p/p.go:67:9: error message starts with "failed to" (failed-to)`,
@@ -38,7 +35,7 @@ func TestPatterns(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if r.Funcs != 17 {
-		t.Errorf("got %d functions, want 17", r.Funcs)
+	if r.Funcs != 20 {
+		t.Errorf("got %d functions, want 20", r.Funcs)
 	}
 }

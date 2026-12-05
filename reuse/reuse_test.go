@@ -64,7 +64,7 @@ func process(on bool) {
 	if err := os.WriteFile(filepath.Join(dir, "api.go"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r, err := govibekill.Run([]string{dir}, Checks())
+	r, err := govibekill.Run([]string{dir}, Checks(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func down(x []int) { slices.SortFunc(x, func(a, b int) int { return cmp.Or(cmp.C
 			t.Fatal(err)
 		}
 	}
-	r, err := govibekill.Run([]string{dir}, Checks())
+	r, err := govibekill.Run([]string{dir}, Checks(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

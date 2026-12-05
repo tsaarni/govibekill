@@ -53,12 +53,12 @@ func Default() Config {
 // Checks returns the comment checks with the settings in cfg.
 func Checks(cfg Config) []govibekill.Check {
 	return []govibekill.Check{
-		{Name: "package-doc", Run: pkgDoc},
-		{Name: "doc", Run: cfg.doc},
-		{Name: "comment-length", Run: cfg.length},
-		{Name: "comment-density", Run: cfg.density},
-		{Name: "restate", Run: restate},
-		{Name: "separator", Run: separator},
+		{Name: "package-doc", Doc: "package has no package comment", Run: pkgDoc},
+		{Name: "doc", Doc: "complex, long or large exported function has no doc comment", Run: cfg.doc},
+		{Name: "comment-length", Doc: "comment has more words than the limit for its place", Run: cfg.length},
+		{Name: "comment-density", Doc: "too many comment lines per code line in a function or file", Run: cfg.density},
+		{Name: "restate", Doc: "comment only repeats the name or code next to it", Run: restate},
+		{Name: "separator", Doc: "banner or divider comment such as // ----- or // === Section ===", Run: separator},
 	}
 }
 

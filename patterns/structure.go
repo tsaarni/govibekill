@@ -19,7 +19,7 @@ func getter(p *govibekill.Pass) {
 			}
 			if r, ok := single[*ast.ReturnStmt](d.Body); ok && len(r.Results) == 1 {
 				if _, ok := r.Results[0].(*ast.SelectorExpr); ok {
-					p.Report(d, "getter %s only returns a field: name it %s", name, name[3:])
+					p.Report(d.Name, "getter %s only returns a field: name it %s", name, name[3:])
 				}
 			}
 		}
@@ -46,34 +46,29 @@ func passThrough(p *govibekill.Pass) {
 				}
 			}
 			if same {
-				p.Report(fn.Decl, "%s only passes its parameters on to another function", fn.Decl.Name.Name)
+				p.Report(fn.Decl.Name, "%s only passes its parameters on to another function", fn.Decl.Name.Name)
 			}
 		}
 	}
 }
 
+// singleUseFunc reports short unexported functions called from one place,
+// which read better inlined. Longer ones often name a step well.
 func singleUseFunc(p *govibekill.Pass) {
 	for _, f := range code(p) {
 		for _, fn := range f.Funcs {
 			name := fn.Decl.Name.Name
-			if fn.Decl.Recv == nil && !ast.IsExported(name) && name != "main" && name != "init" && p.Idents[name] == 2 {
-				p.Report(fn.Decl.Name, "%s is called from one place only", name)
+			if fn.Decl.Recv != nil || ast.IsExported(name) || name == "main" || name == "init" || fn.Decl.Body == nil {
+				continue
+			}
+			if len(fn.Decl.Body.List) <= maxInlineStmts && p.Idents[name] == 2 {
+				p.Report(fn.Decl.Name, "%s is short and called from one place only: inline it", name)
 			}
 		}
 	}
 }
 
-func singleUseConst(p *govibekill.Pass) {
-	for _, f := range code(p) {
-		for _, s := range specs[*ast.ValueSpec](f, "const") {
-			for _, n := range s.Names {
-				if !ast.IsExported(n.Name) && n.Name != "_" && p.Idents[n.Name] == 2 {
-					p.Report(n, "constant %s is used in one place only", n.Name)
-				}
-			}
-		}
-	}
-}
+const maxInlineStmts = 2
 
 // oneImplInterface reports interfaces that exactly one type in the same
 // package implements, matched by method names.
@@ -92,7 +87,7 @@ func oneImplInterface(p *govibekill.Pass) {
 				}
 			}
 			if len(impls) == 1 {
-				p.Report(s, "interface %s has one implementation in the package, %s", s.Name.Name, impls[0])
+				p.Report(s.Name, "interface %s has one implementation in the package, %s", s.Name.Name, impls[0])
 			}
 		}
 	}
@@ -103,41 +98,18 @@ func emptyStructMethods(p *govibekill.Pass) {
 	for _, f := range code(p) {
 		for _, s := range specs[*ast.TypeSpec](f, "type") {
 			if st, ok := s.Type.(*ast.StructType); ok && len(st.Fields.List) == 0 && len(methods[s.Name.Name]) > 0 {
-				p.Report(s, "%s is an empty struct with methods: plain functions may do", s.Name.Name)
+				p.Report(s.Name, "%s is an empty struct with methods: plain functions may do", s.Name.Name)
 			}
 		}
 	}
 }
 
-func boolParam(p *govibekill.Pass) {
-	for _, f := range code(p) {
-		for _, fn := range f.Funcs {
-			for _, field := range fn.Decl.Type.Params.List {
-				if id, ok := field.Type.(*ast.Ident); ok && id.Name == "bool" {
-					p.Report(fn.Decl.Type, "%s takes a bool parameter", fn.Decl.Name.Name)
-					break
-				}
-			}
-		}
-	}
-}
-
-func manyParams(p *govibekill.Pass) {
-	for _, f := range code(p) {
-		for _, fn := range f.Funcs {
-			if n := len(paramNames(fn.Decl)); n >= 5 {
-				p.Report(fn.Decl.Type, "%s has %d parameters", fn.Decl.Name.Name, n)
-			}
-		}
-	}
-}
-
-// literalConstructor reports newX functions that only return a composite
-// literal, which the caller could write.
+// literalConstructor reports unexported newX functions that only return a
+// composite literal, which the caller could write. An exported NewX is API.
 func literalConstructor(p *govibekill.Pass) {
 	for _, f := range code(p) {
 		for _, fn := range f.Funcs {
-			if !strings.HasPrefix(strings.ToLower(fn.Decl.Name.Name), "new") {
+			if !strings.HasPrefix(fn.Decl.Name.Name, "new") {
 				continue
 			}
 			r, ok := single[*ast.ReturnStmt](fn.Decl.Body)
@@ -149,7 +121,7 @@ func literalConstructor(p *govibekill.Pass) {
 				x = u.X
 			}
 			if _, ok := x.(*ast.CompositeLit); ok {
-				p.Report(fn.Decl, "%s only returns a struct literal", fn.Decl.Name.Name)
+				p.Report(fn.Decl.Name, "%s only returns a struct literal", fn.Decl.Name.Name)
 			}
 		}
 	}

@@ -15,20 +15,23 @@ import (
 	"strings"
 )
 
-// A Check inspects the files of one directory. Name tags its findings.
+// A Check inspects the files of one directory. Name tags its findings and Doc
+// is the one-line description that -checks lists, so every check needs one.
 type Check struct {
 	Name string
+	Doc  string
 	Run  func(*Pass)
 	Repo bool // run once with the files of all directories, such as to compare across packages
 }
 
 // A Finding is one problem reported by a check. It spans the lines from Pos
-// to End, such as a whole comment or function.
+// to End, such as a whole comment, in the top-level declaration Decl.
 type Finding struct {
 	Pos   token.Position
 	End   token.Position
 	Check string
 	Msg   string
+	Decl  string // such as Dial or T.Get, "" outside declarations
 }
 
 func (f Finding) String() string {
@@ -43,15 +46,57 @@ type Pass struct {
 	// Idents counts each identifier name in the directory, declarations
 	// included. Names are not resolved, so shadowed names count together.
 	Idents map[string]int
+	// Changed holds the lines changed since a git revision, or is nil if Run
+	// checks the whole tree.
+	Changed *Changed
 
+	base     map[string][]*File
 	check    string
 	findings []Finding
 }
 
-// Report adds a finding at n. The span of n decides whether the finding is
-// kept by Result.Filter, so pass the node that the finding is about.
+// Base returns the files of dir as they were at the revision of Changed.
+// Without Changed it returns nil.
+func (p *Pass) Base(dir string) []*File {
+	return p.base[dir]
+}
+
+// Report adds a finding at n. With Changed, a finding is kept only if the
+// span of n has a changed line, so pass the node the finding is about.
 func (p *Pass) Report(n ast.Node, format string, args ...any) {
-	p.findings = append(p.findings, Finding{p.Fset.Position(n.Pos()), p.Fset.Position(n.End()), p.check, fmt.Sprintf(format, args...)})
+	p.findings = append(p.findings, Finding{p.Fset.Position(n.Pos()), p.Fset.Position(n.End()), p.check, fmt.Sprintf(format, args...), p.declName(n)})
+}
+
+// declName returns the name of the top-level declaration that holds n, or ""
+// if there is none, such as for a package comment.
+func (p *Pass) declName(n ast.Node) string {
+	for _, f := range p.Files {
+		if n.Pos() < f.FileStart || n.Pos() >= f.FileEnd {
+			continue
+		}
+		for _, d := range f.Decls {
+			if n.Pos() < d.Pos() || n.Pos() >= d.End() {
+				continue
+			}
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv != nil {
+					return recvType(d) + "." + d.Name.Name
+				}
+				return d.Name.Name
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.TypeSpec:
+						return s.Name.Name
+					case *ast.ValueSpec:
+						return s.Names[0].Name
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (p *Pass) run(checks []Check, repo bool) []Finding {
@@ -67,7 +112,7 @@ func (p *Pass) run(checks []Check, repo bool) []Finding {
 // A Result holds the findings of Run, sorted by position.
 type Result struct {
 	Findings []Finding
-	Funcs    int // functions outside test files, the base for Rate
+	Funcs    int // functions outside test files
 
 	funcs []span
 }
@@ -77,9 +122,9 @@ type span struct {
 	start, end int
 }
 
-// Filter keeps the findings that have a line for which keep returns true, and
+// filter keeps the findings that have a line for which keep returns true, and
 // counts only the functions that have such a line.
-func (r *Result) Filter(keep func(file string, line int) bool) {
+func (r *Result) filter(keep func(file string, line int) bool) {
 	touched := func(s span) bool {
 		for line := s.start; line <= s.end; line++ {
 			if keep(s.file, line) {
@@ -95,21 +140,11 @@ func (r *Result) Filter(keep func(file string, line int) bool) {
 	r.Funcs = len(r.funcs)
 }
 
-// Rate returns the findings of check per 100 functions.
-func (r *Result) Rate(check string) float64 {
-	n := 0
-	for _, f := range r.Findings {
-		if f.Check == check {
-			n++
-		}
-	}
-	return 100 * float64(n) / float64(max(r.Funcs, 1))
-}
-
 // Run walks each root and runs the checks on every directory with Go files,
 // skipping testdata, vendor, hidden directories and generated files. It fails
-// if there are no Go files.
-func Run(roots []string, checks []Check) (*Result, error) {
+// if there are no Go files. With changed, only findings on changed lines are
+// kept.
+func Run(roots []string, checks []Check, changed *Changed) (*Result, error) {
 	dirs := map[string][]string{}
 	for _, root := range roots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -138,11 +173,17 @@ func Run(roots []string, checks []Check) (*Result, error) {
 
 	r := &Result{}
 	fset := token.NewFileSet()
-	repo := &Pass{Fset: fset, Idents: map[string]int{}}
+	pkgs := packages{}
+	var base map[string][]*File
+	if changed != nil {
+		base = map[string][]*File{}
+	}
+	repo := &Pass{Fset: fset, Idents: map[string]int{}, Changed: changed, base: base}
 	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 		paths := dirs[dir]
 		slices.Sort(paths)
-		p := &Pass{Fset: fset, Idents: map[string]int{}}
+		importPath := pkgs.of(dir)
+		p := &Pass{Fset: fset, Idents: map[string]int{}, Changed: changed, base: base}
 		for _, path := range paths {
 			f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 			if err != nil {
@@ -151,7 +192,7 @@ func Run(roots []string, checks []Check) (*Result, error) {
 			if ast.IsGenerated(f) {
 				continue
 			}
-			file := newFile(fset, path, f)
+			file := newFile(fset, path, importPath, f)
 			p.Files = append(p.Files, file)
 			if !file.Test {
 				for _, fn := range file.Funcs {
@@ -167,10 +208,20 @@ func Run(roots []string, checks []Check) (*Result, error) {
 				return true
 			})
 		}
+		if changed != nil {
+			files, err := baseFiles(fset, changed, dir, importPath, p.Files)
+			if err != nil {
+				return nil, err
+			}
+			base[dir] = files
+		}
 		repo.Files = append(repo.Files, p.Files...)
 		r.Findings = append(r.Findings, p.run(checks, false)...)
 	}
 	r.Findings = append(r.Findings, repo.run(checks, true)...)
+	if changed != nil {
+		r.filter(changed.Has)
+	}
 
 	slices.SortFunc(r.Findings, func(a, b Finding) int {
 		return cmp.Or(
@@ -182,4 +233,22 @@ func Run(roots []string, checks []Check) (*Result, error) {
 		)
 	})
 	return r, nil
+}
+
+// baseFiles returns the files of dir at the revision of changed: files if dir
+// has no changes. Files that no longer parse are left out.
+func baseFiles(fset *token.FileSet, changed *Changed, dir, importPath string, files []*File) ([]*File, error) {
+	srcs, ok, err := changed.baseFiles(dir)
+	if !ok || err != nil {
+		return files, err
+	}
+	var base []*File
+	for _, name := range slices.Sorted(maps.Keys(srcs)) {
+		path := filepath.Join(dir, name)
+		f, err := parser.ParseFile(fset, path, srcs[name], parser.ParseComments) // for ast.IsGenerated
+		if err == nil && !ast.IsGenerated(f) {
+			base = append(base, newFile(fset, path, importPath, f))
+		}
+	}
+	return base, nil
 }

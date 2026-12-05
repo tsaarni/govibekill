@@ -1,9 +1,13 @@
 package govibekill
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -11,10 +15,12 @@ import (
 // computed once, before any check runs.
 type File struct {
 	*ast.File
-	Path  string
-	Test  bool // a _test.go file
-	Funcs []*Func
-	Types []*Type
+	Path        string
+	ImportPath  string            // of the directory, found from go.mod; the directory outside a module
+	ImportNames map[string]string // import paths by the names the file uses for them
+	Test        bool              // a _test.go file
+	Funcs       []*Func
+	Types       []*Type
 }
 
 // A Func is a function or method declaration with facts about it.
@@ -34,8 +40,16 @@ type Type struct {
 	Exported bool              // part of the package API, as for Func
 }
 
-func newFile(fset *token.FileSet, path string, f *ast.File) *File {
-	file := &File{File: f, Path: path, Test: strings.HasSuffix(path, "_test.go")}
+func newFile(fset *token.FileSet, path, importPath string, f *ast.File) *File {
+	file := &File{File: f, Path: path, ImportPath: importPath, ImportNames: map[string]string{}, Test: strings.HasSuffix(path, "_test.go")}
+	for _, im := range f.Imports {
+		p, _ := strconv.Unquote(im.Path.Value)
+		name := filepath.Base(p)
+		if im.Name != nil {
+			name = im.Name.Name
+		}
+		file.ImportNames[name] = p
+	}
 	public := !file.Test && f.Name.Name != "main"
 	for _, d := range f.Decls {
 		switch d := d.(type) {
@@ -128,4 +142,49 @@ func recvType(fn *ast.FuncDecl) string {
 			return ""
 		}
 	}
+}
+
+// packages caches the import path of each directory, found from the module
+// path in the nearest go.mod.
+type packages map[string]string
+
+// of returns the import path of dir. Outside a module it returns the
+// directory, which no import matches.
+func (ps packages) of(dir string) string {
+	abs, _ := filepath.Abs(dir)
+	return cmp.Or(ps.module(abs), filepath.ToSlash(abs))
+}
+
+// module returns the import path of dir, or "" if no go.mod is above it.
+func (ps packages) module(dir string) string {
+	if p, ok := ps[dir]; ok {
+		return p
+	}
+	p := modulePath(filepath.Join(dir, "go.mod"))
+	if parent := filepath.Dir(dir); p == "" && parent != dir {
+		if pp := ps.module(parent); pp != "" {
+			p = pp + "/" + filepath.Base(dir)
+		}
+	}
+	ps[dir] = p
+	return p
+}
+
+// modulePath returns the module path declared in the go.mod at name, or ""
+// if there is none.
+func modulePath(name string) string {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module"); ok {
+			rest, _, _ = strings.Cut(rest, "//")
+			if path, err := strconv.Unquote(strings.TrimSpace(rest)); err == nil {
+				return path
+			}
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
 }

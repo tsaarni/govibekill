@@ -21,7 +21,7 @@ func TestRecall(t *testing.T) {
 	}
 	var ix *index
 	capture := govibekill.Check{Name: "capture", Repo: true, Run: func(p *govibekill.Pass) { ix = newIndex(p) }}
-	if _, err := govibekill.Run(strings.Split(corpus, ":"), []govibekill.Check{capture}); err != nil {
+	if _, err := govibekill.Run(strings.Split(corpus, ":"), []govibekill.Check{capture}, nil); err != nil {
 		t.Fatal(err)
 	}
 	reported := 0

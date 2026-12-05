@@ -6,8 +6,8 @@
 //	govibekill [flags] [dir...]
 //
 // Each dir, by default ".", is walked recursively. Checks are set in a YAML
-// file; -defaults prints the defaults. The exit code is 1 if a check fails,
-// 2 on errors.
+// file; -defaults prints the defaults and -checks lists the checks. The exit
+// code is 1 if a check set to error finds something, 2 on errors.
 package main
 
 import (
@@ -20,13 +20,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/tsaarni/govibekill"
+	"github.com/tsaarni/govibekill/api"
 	"github.com/tsaarni/govibekill/comments"
 	"github.com/tsaarni/govibekill/patterns"
 	"github.com/tsaarni/govibekill/reuse"
@@ -36,16 +37,18 @@ import (
 var defaultConfig []byte
 
 type config struct {
-	Checks   map[string]string `yaml:"checks"`   // error, hint, off or a rate
+	Checks   map[string]string `yaml:"checks"`   // error, hint or off
 	Settings comments.Config   `yaml:"settings"` // by check name
 }
 
 func main() {
 	configPath := flag.String("config", "", "YAML file with checks and settings (default .govibekill.yaml if it exists)")
 	defaults := flag.Bool("defaults", false, "print the default configuration and exit")
+	list := flag.Bool("checks", false, "list the checks with their settings and descriptions, and exit")
 	disable := flag.String("disable", "", "comma-separated checks to skip")
 	verbose := flag.Bool("v", false, "also list hints without -diff")
-	diff := flag.String("diff", "", "check only lines changed since the merge base of this git revision and HEAD, such as main")
+	diff := flag.String("diff", "", "check only lines changed since the merge base of this git revision and HEAD: HEAD for the uncommitted change, main for the branch")
+	all := flag.Bool("all", false, "with -diff, also repeat the hints that earlier runs showed")
 	flag.Parse()
 	if *defaults {
 		os.Stdout.Write(defaultConfig)
@@ -56,29 +59,43 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	if *list {
+		for _, c := range allChecks(cfg) {
+			fmt.Printf("%-22s %-6s %s\n", c.Name, cfg.Checks[c.Name], c.Doc)
+		}
+		return
+	}
 	for _, name := range strings.Split(*disable, ",") {
 		if name = strings.TrimSpace(name); name != "" {
 			cfg.Checks[name] = "off"
 		}
 	}
-	checks, err := enabled(slices.Concat(comments.Checks(cfg.Settings), patterns.Checks(), reuse.Checks()), cfg.Checks)
+	checks, err := enabled(allChecks(cfg), cfg.Checks)
 	if err != nil {
 		fail(err)
 	}
-	r, err := govibekill.Run(roots(flag.Args()), checks)
-	if err != nil {
-		fail(err)
-	}
+	var changed *govibekill.Changed
+	var seen *seenHints
 	if *diff != "" {
-		changed, err := govibekill.ChangedSince(*diff)
-		if err != nil {
+		if changed, err = govibekill.ChangedSince(*diff); err != nil {
 			fail(err)
 		}
-		r.Filter(changed.Has)
+		if seen, err = loadSeen(); err != nil {
+			fail(err)
+		}
 	}
-	if !report(r, checks, cfg.Checks, *verbose, *diff != "") {
+	dirs := roots(flag.Args())
+	r, err := govibekill.Run(dirs, checks, changed)
+	if err != nil {
+		fail(err)
+	}
+	if !report(r, checks, cfg.Checks, *verbose || *diff != "", seen, inRun(dirs, checks), *all) {
 		os.Exit(1)
 	}
+}
+
+func allChecks(cfg *config) []govibekill.Check {
+	return slices.Concat(comments.Checks(cfg.Settings), patterns.Checks(), reuse.Checks(), api.Checks())
 }
 
 // roots returns the directories to walk. Dirs are walked recursively anyway,
@@ -126,7 +143,7 @@ func load(path string) (*config, error) {
 }
 
 // enabled returns the checks that are not off. An unknown check name or
-// value is an error, so that a typo does not go unnoticed.
+// setting is an error, so that a typo does not go unnoticed.
 func enabled(checks []govibekill.Check, limits map[string]string) ([]govibekill.Check, error) {
 	known := map[string]bool{}
 	var out []govibekill.Check
@@ -140,38 +157,54 @@ func enabled(checks []govibekill.Check, limits map[string]string) ([]govibekill.
 		if !known[name] {
 			return nil, fmt.Errorf("unknown check %q", name)
 		}
-		if _, err := strconv.ParseFloat(limit, 64); err != nil && limit != "error" && limit != "hint" && limit != "off" {
-			return nil, fmt.Errorf("check %s: %q is not error, hint, off or a rate", name, limit)
+		if limit != "error" && limit != "hint" && limit != "off" {
+			return nil, fmt.Errorf("check %s: %q is not error, hint or off", name, limit)
 		}
 	}
 	return out, nil
 }
 
-// report prints the findings of failing checks, other findings as hints
-// with verbose or diff, and a summary. It reports whether all checks pass.
-// With diff, rate limits only give hints.
-func report(r *govibekill.Result, checks []govibekill.Check, limits map[string]string, verbose, diff bool) bool {
-	counts := map[string]int{}
-	for _, f := range r.Findings {
-		counts[f.Check]++
-	}
-	over := map[string]bool{}
-	for _, c := range checks {
-		rate, err := strconv.ParseFloat(limits[c.Name], 64)
-		if counts[c.Name] > 0 && (limits[c.Name] == "error" || err == nil && !diff && r.Rate(c.Name) > rate) {
-			over[c.Name] = true
+// inRun returns whether a run of checks over dirs could report a finding of
+// check in file, which is absolute.
+func inRun(dirs []string, checks []govibekill.Check) func(check, file string) bool {
+	return func(check, file string) bool {
+		if !slices.ContainsFunc(checks, func(c govibekill.Check) bool { return c.Name == check }) {
+			return false
 		}
+		return slices.ContainsFunc(dirs, func(dir string) bool {
+			abs, err := filepath.Abs(dir)
+			rel, err2 := filepath.Rel(abs, file)
+			return err == nil && err2 == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		})
 	}
-	hints := verbose || diff
+}
+
+// report prints errors, hints if hints is true, and a summary, and reports
+// whether there were no errors. Hints in seen are left out unless all.
+func report(r *govibekill.Result, checks []govibekill.Check, limits map[string]string, hints bool, seen *seenHints, inRun func(check, file string) bool, all bool) bool {
+	counts := map[string]int{}
 	var errs, hinted []govibekill.Finding
 	for _, f := range r.Findings {
+		counts[f.Check]++
 		switch {
-		case over[f.Check]:
+		case limits[f.Check] == "error":
 			errs = append(errs, f)
 		case hints:
 			hinted = append(hinted, f)
 		}
 	}
+	repeated := 0
+	if seen != nil {
+		fresh, err := seen.update(hinted, inRun)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		if !all {
+			repeated = len(hinted) - len(fresh)
+			hinted = fresh
+		}
+	}
+
 	for _, f := range errs {
 		fmt.Printf("%s: error: %s (%s)\n", f.Pos, f.Msg, f.Check)
 	}
@@ -184,38 +217,37 @@ func report(r *govibekill.Result, checks []govibekill.Check, limits map[string]s
 			fmt.Printf("%s: hint: %s (%s)\n", f.Pos, f.Msg, f.Check)
 		}
 	}
+	if repeated > 0 {
+		fmt.Printf("%d %s shown by earlier runs not repeated; -all shows them.\n", repeated, plural(repeated, "hint"))
+	}
 
-	what := "functions"
-	if r.Funcs == 1 {
-		what = "function"
+	checked := fmt.Sprintf("Checked %d %s, not counting tests", r.Funcs, plural(r.Funcs, "function"))
+	if seen != nil {
+		checked = fmt.Sprintf("Checked %d changed %s, not counting tests", r.Funcs, plural(r.Funcs, "function"))
 	}
-	if diff {
-		what = "changed " + what
-	}
-	checked := fmt.Sprintf("Checked %d %s, not counting tests", r.Funcs, what)
 	if len(counts) == 0 {
 		fmt.Println(checked + ": no findings.")
 		return true
 	}
 	fmt.Printf("\n%s.\n", checked)
-	fmt.Printf("  %-22s %8s  %17s  %s\n", "check", "findings", "per 100 functions", "setting")
+	fmt.Printf("  %-22s %8s  %s\n", "check", "findings", "setting")
 	for _, c := range checks {
 		if counts[c.Name] == 0 {
 			continue
 		}
-		setting := limits[c.Name]
-		if _, err := strconv.ParseFloat(setting, 64); err == nil {
-			setting = "max " + setting
-			if diff {
-				setting += ", hint with -diff"
-			}
-		}
 		result := ""
-		if over[c.Name] {
+		if limits[c.Name] == "error" {
 			result = "  FAILED"
 		}
-		line := fmt.Sprintf("  %-22s %8d  %17.1f  %-8s%s", c.Name, counts[c.Name], r.Rate(c.Name), setting, result)
+		line := fmt.Sprintf("  %-22s %8d  %-7s%s", c.Name, counts[c.Name], limits[c.Name], result)
 		fmt.Println(strings.TrimRight(line, " "))
 	}
-	return len(over) == 0
+	return len(errs) == 0
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
 }

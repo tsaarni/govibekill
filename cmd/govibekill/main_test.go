@@ -1,12 +1,9 @@
 package main
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/tsaarni/govibekill/comments"
-	"github.com/tsaarni/govibekill/patterns"
-	"github.com/tsaarni/govibekill/reuse"
 )
 
 // TestDefaults checks that default.yaml, which -defaults prints, lists every
@@ -16,13 +13,16 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := slices.Concat(comments.Checks(cfg.Settings), patterns.Checks(), reuse.Checks())
+	all := allChecks(cfg)
 	if _, err := enabled(all, cfg.Checks); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range all {
 		if cfg.Checks[c.Name] == "" {
 			t.Errorf("default.yaml does not list check %s", c.Name)
+		}
+		if c.Doc == "" {
+			t.Errorf("check %s has no Doc, which -checks lists", c.Name)
 		}
 	}
 	if cfg.Settings != comments.Default() {
